@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<!-- saved from url=(0022)http://127.0.0.1:8004/ -->
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  
+  <title>Real-Time AI Safety Monitoring</title>
+  <style>
+    body{font-family:Arial;max-width:760px;margin:20px auto;padding:10px}
+    label{display:block;margin-top:12px;font-weight:600}
+    input,select,button{width:100%;padding:8px;margin-top:6px;box-sizing:border-box}
+    button{cursor:pointer;background:#2b73ff;border:none;color:#fff}
+    .status{margin-top:12px;padding:10px;background:#f3f3f3;border-radius:6px}
+    #alarmPopup{position:fixed;left:50%;top:12%;transform:translateX(-50%);background:#fff;padding:20px;border:2px solid #c00;border-radius:8px;z-index:99999;display:none}
+    #alarmPopup button{width:auto;padding:8px 16px;margin-left:8px}
+  </style>
+</head>
+<body>
+  <h2>Real-Time AI Safety Monitoring (Prototype)</h2>
+
+  <label>Freeze detection threshold (seconds)</label>
+  <input id="freezeSeconds" type="number" min="1" max="60" value="8">
+
+  <label>Wait seconds before alarm (after detection)</label>
+  <input id="waitSeconds" type="range" min="3" max="120" value="30" oninput="updateWaitLabel()">
+  <div>Seconds: <span id="waitLabel">10</span></div>
+
+  <label>Consecutive frames required (debounce)</label>
+  <input id="consecutiveThreshold" type="number" min="1" max="60" value="6">
+
+  <label>Camera index (0 default)</label>
+  <input id="cameraIndex" type="number" min="0" max="5" value="0">
+
+  <label>Process interval (ms) — increase to slow processing and reduce CPU</label>
+  <input id="processInterval" type="range" min="10" max="500" value="10" oninput="updateProcessLabel()">
+  <div>Interval: <span id="processLabel">10</span> ms</div>
+
+  <label>Select alarm sound</label>
+  <select id="soundFile">
+    <option value="sounds/beep.mp3">beep.mp3</option>
+    <option value="sounds/Ding.mp3">Ding.mp3</option>
+    <option value="sounds/alert_tone.mp3">alert_tone.mp3</option>
+    <option value="sounds/chime.mp3">chime.mp3</option>
+    <option value="sounds/notification.mp3">notification.mp3</option>
+  </select>
+
+  <label>Twilio Account SID</label>
+  <input id="twilioSid" type="text" placeholder="ACxxxxxxxx...">
+
+  <label>Twilio Auth Token</label>
+  <input id="twilioToken" type="text" placeholder="xxxxxxxx...">
+
+  <label>Twilio From Number (Twilio number, E.164)</label>
+  <input id="fromNumber" type="text" placeholder="+1...">
+
+  <label><strong>Recipient Number (E.164) — REQUIRED</strong></label>
+  <input id="toNumber" type="text" placeholder="+91...">
+
+  <label>Location text (will be included in SMS)</label>
+  <input id="locationText" type="text" placeholder="Home / Office / Lat,Lng">
+
+  <button id="startBtn" onclick="startMonitoring()">START MONITORING</button>
+  <br><br>
+  <button onclick="stopMonitoring()">STOP MONITORING</button>
+  <button onclick="stopAlarm()" style="margin-left:12px">STOP ALARM</button>
+  <button onclick="testAlarm()" style="margin-left:12px">TEST ALARM</button>
+
+  <div class="status" id="statusBox">Status: Monitoring stopped</div>
+
+  <div id="alarmPopup" role="dialog" aria-modal="true" style="display: none;">
+    <div style="font-size:18px;color:#c00;font-weight:700">ALERT: Person may be in danger</div>
+    <div style="margin-top:8px">Alarm will ring. Press <strong>STOP</strong> to cancel alerts.</div>
+    <div style="margin-top:12px">
+      <button id="popupStopBtn">STOP</button>
+    </div>
+  </div>
+
+<script>
+function updateWaitLabel(){ document.getElementById('waitLabel').innerText = document.getElementById('waitSeconds').value; }
+function updateProcessLabel(){ document.getElementById('processLabel').innerText = document.getElementById('processInterval').value; }
+updateWaitLabel(); updateProcessLabel();
+
+// popup stop button - ensure event listener attached once
+document.addEventListener("DOMContentLoaded", function(){
+  const popupBtn = document.getElementById('popupStopBtn');
+  if(popupBtn){
+    popupBtn.addEventListener('click', async function(){
+      try{
+        await fetch('/stop-alarm', {method:'POST'});
+      }catch(e){}
+      hideAlarmPopup();
+      document.getElementById('statusBox').innerText = 'Status: Alarm Stopped';
+    });
+  }
+});
+
+let pollTimer = null;
+
+async function startMonitoring(){
+  const toNumber = document.getElementById('toNumber').value.trim();
+  if(!toNumber){
+    alert("Recipient number is required (To Number). Enter in E.164 format, e.g. +9198XXXXXXXX");
+    return;
+  }
+  const payload = {
+    freeze_seconds: parseFloat(document.getElementById('freezeSeconds').value),
+    wait_seconds: parseInt(document.getElementById('waitSeconds').value),
+    consecutive_threshold: parseInt(document.getElementById('consecutiveThreshold').value),
+    camera_index: parseInt(document.getElementById('cameraIndex').value),
+    process_interval_ms: parseInt(document.getElementById('processInterval').value),
+    sound_file: document.getElementById('soundFile').value,
+    twilio_sid: document.getElementById('twilioSid').value.trim(),
+    twilio_token: document.getElementById('twilioToken').value.trim(),
+    from_number: document.getElementById('fromNumber').value.trim(),
+    to_number: toNumber,
+    location_text: document.getElementById('locationText').value.trim()
+  };
+
+  const res = await fetch('/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  if(res.status !== 200){
+    const text = await res.text();
+    document.getElementById('statusBox').innerText = 'Status: ' + text;
+    return;
+  }
+  const js = await res.json();
+  document.getElementById('statusBox').innerText = 'Status: ' + js.status;
+
+  if(pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(checkStatus, 900);
+}
+
+async function stopMonitoring(){
+  try{
+    const res = await fetch('/stop', {method:'POST'});
+    const js = await res.json();
+    document.getElementById('statusBox').innerText = 'Status: ' + js.status;
+  }catch(e){
+    document.getElementById('statusBox').innerText = 'Status: Error stopping';
+  }
+  if(pollTimer) clearInterval(pollTimer);
+  hideAlarmPopup();
+}
+
+async function stopAlarm(){
+  try{
+    const res = await fetch('/stop-alarm', {method:'POST'});
+    const js = await res.json();
+    document.getElementById('statusBox').innerText = 'Status: ' + js.status;
+  }catch(e){
+    document.getElementById('statusBox').innerText = 'Status: Error stopping alarm';
+  }
+  hideAlarmPopup();
+}
+
+async function testAlarm(){
+  const res = await fetch('/test-alarm', {method:'POST'});
+  const js = await res.json();
+  document.getElementById('statusBox').innerText = 'Status: ' + js.status;
+}
+
+async function checkStatus(){
+  try {
+    const res = await fetch('/status');
+    const js = await res.json();
+    if(js.alarm_active){
+      showAlarmPopup();
+    } else {
+      hideAlarmPopup();
+      if(js.ran_to_completion){
+        document.getElementById('statusBox').innerText = 'Status: Alarm completed without stop — SMS/Call attempted';
+      }
+    }
+  } catch(e){
+    // ignore poll errors
+  }
+}
+
+function showAlarmPopup(){ document.getElementById('alarmPopup').style.display = 'block'; }
+function hideAlarmPopup(){ document.getElementById('alarmPopup').style.display = 'none'; }
+</script>
+
+</body></html>
